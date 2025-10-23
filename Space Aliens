@@ -1,0 +1,229 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+// Controls
+#define JOY_X A0
+#define JOY_Y A1
+#define JOY_SW 2
+#define BUZZER 3
+
+// Player
+int shipX = 64;
+int shipY = 58;
+int laserX = -1, laserY = -1;
+bool laserActive = false;
+
+// Aliens
+#define ALIEN_W 10
+#define ALIEN_H 8
+#define MAX_ROWS 4
+#define COLS 6
+bool aliens[MAX_ROWS][COLS];
+int alienX = 10;
+int alienY = 10;
+int alienDir = 1;
+float alienSpeed = 1.0;
+int currentRows = 1;
+int stepDown = 5;
+unsigned long lastAlienMove = 0;
+unsigned long moveDelay = 150;
+int wavePhase = 0;
+
+// Game
+int score = 0;
+int wave = 1;
+bool gameOver = false;
+
+void beep(int f, int d) {
+  tone(BUZZER, f, d);
+}
+
+void resetAliens() {
+  for (int r = 0; r < MAX_ROWS; r++)
+    for (int c = 0; c < COLS; c++)
+      aliens[r][c] = (r < currentRows);
+  alienX = 10;
+  alienY = 8;  // start high up every wave
+  alienDir = 1;
+  wavePhase = 0;
+}
+
+void resetGame() {
+  score = 0;
+  wave = 1;
+  currentRows = 1;
+  moveDelay = 150;
+  alienSpeed = 1.0;
+  gameOver = false;
+  resetAliens();
+}
+
+void drawShip() {
+  display.fillTriangle(shipX - 4, shipY, shipX + 4, shipY, shipX, shipY - 6, SSD1306_WHITE);
+}
+
+void drawAlien(int x, int y, bool waveState) {
+  display.fillRect(x + 2, y + 2, 6, 3, SSD1306_WHITE); // body
+  display.drawPixel(x + 4, y, SSD1306_WHITE);          // head
+  if (waveState) {
+    display.drawPixel(x + 1, y + 1, SSD1306_WHITE);
+    display.drawPixel(x + 8, y + 1, SSD1306_WHITE);
+    display.drawPixel(x + 2, y + 6, SSD1306_WHITE);
+    display.drawPixel(x + 7, y + 6, SSD1306_WHITE);
+  } else {
+    display.drawPixel(x + 1, y + 3, SSD1306_WHITE);
+    display.drawPixel(x + 8, y + 3, SSD1306_WHITE);
+    display.drawPixel(x + 3, y + 7, SSD1306_WHITE);
+    display.drawPixel(x + 6, y + 7, SSD1306_WHITE);
+  }
+}
+
+void drawAliens() {
+  bool waveState = (wavePhase / 10) % 2;
+  for (int r = 0; r < currentRows; r++) {
+    for (int c = 0; c < COLS; c++) {
+      if (aliens[r][c]) {
+        int ax = alienX + c * (ALIEN_W + 8);
+        int ay = alienY + r * (ALIEN_H + 6);
+        drawAlien(ax, ay, waveState);
+      }
+    }
+  }
+}
+
+void drawLaser() {
+  if (laserActive)
+    display.drawFastVLine(laserX, laserY, 4, SSD1306_WHITE);
+}
+
+bool checkAlienReachedPlayer() {
+  for (int r = 0; r < currentRows; r++) {
+    for (int c = 0; c < COLS; c++) {
+      if (!aliens[r][c]) continue;
+      int ay = alienY + r * (ALIEN_H + 6);
+      if (ay + ALIEN_H >= shipY - 4) return true;
+    }
+  }
+  return false;
+}
+
+void moveAliens() {
+  if (millis() - lastAlienMove < moveDelay) return;
+  lastAlienMove = millis();
+  wavePhase++;
+
+  alienX += alienDir * alienSpeed;
+
+  if (alienX < 0 || alienX + COLS * (ALIEN_W + 8) > SCREEN_WIDTH) {
+    alienDir *= -1;
+    alienY += stepDown;
+  }
+
+  // ✅ only trigger game over if active alien reaches player
+  if (checkAlienReachedPlayer()) {
+    gameOver = true;
+    beep(200, 150);
+    delay(150);
+    beep(100, 250);
+  }
+}
+
+void moveLaser() {
+  if (!laserActive) return;
+  laserY -= 4;
+  if (laserY < 0) {
+    laserActive = false;
+    return;
+  }
+
+  for (int r = 0; r < currentRows; r++) {
+    for (int c = 0; c < COLS; c++) {
+      if (!aliens[r][c]) continue;
+      int ax = alienX + c * (ALIEN_W + 8);
+      int ay = alienY + r * (ALIEN_H + 6);
+      if (laserX >= ax && laserX <= ax + ALIEN_W && laserY >= ay && laserY <= ay + ALIEN_H) {
+        aliens[r][c] = false;
+        laserActive = false;
+        score += 10;
+        beep(700, 60);
+        return;
+      }
+    }
+  }
+}
+
+bool allAliensDead() {
+  for (int r = 0; r < currentRows; r++)
+    for (int c = 0; c < COLS; c++)
+      if (aliens[r][c]) return false;
+  return true;
+}
+
+void setup() {
+  pinMode(JOY_SW, INPUT_PULLUP);
+  pinMode(BUZZER, OUTPUT);
+  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) while (1);
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  resetGame();
+}
+
+void loop() {
+  if (gameOver) {
+    display.clearDisplay();
+    display.setCursor(25, 25);
+    display.print("GAME OVER");
+    display.setCursor(30, 45);
+    display.print("Score:");
+    display.print(score);
+    display.display();
+    delay(2500);
+    resetGame();
+    return;
+  }
+
+  int joyX = analogRead(JOY_X);
+  if (joyX < 470 && shipX > 5) shipX -= 4;
+  if (joyX > 550 && shipX < SCREEN_WIDTH - 5) shipX += 4;
+
+  if (!digitalRead(JOY_SW) && !laserActive) {
+    laserX = shipX;
+    laserY = shipY - 6;
+    laserActive = true;
+    beep(850, 50);
+  }
+
+  moveLaser();
+  moveAliens();
+
+  if (allAliensDead()) {
+    wave++;
+    currentRows = min(MAX_ROWS, wave);
+    alienSpeed += 0.3;
+    moveDelay = max(60, moveDelay - 10);
+    beep(1000, 80);
+    delay(150);
+    resetAliens();
+  }
+
+  display.clearDisplay();
+  drawShip();
+  drawAliens();
+  drawLaser();
+
+  display.setCursor(0, 0);
+  display.print("Score:");
+  display.print(score);
+  display.setCursor(80, 0);
+  display.print("Wave:");
+  display.print(wave);
+  display.display();
+
+  delay(25);
+}
